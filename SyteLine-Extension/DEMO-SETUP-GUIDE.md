@@ -15,7 +15,7 @@ How the pieces connect:
 
 ```
 Mock server (orders + finances)
-      │  Sync Now (ue_HK_SyncAmazonOrders, max 10 orders per click)
+      │  Sync Now (ue_HK_SyncAmazonOrders, max 2 orders per click)
       ▼
 ue_hk_co_mst / ue_hk_coitem_mst           ← order + lines     (HubKor customer order form)
 ue_hk_ArpmtExternal / ue_hk_ArpmtdExternal ← payment + grid row (HubKor AR Payments form)
@@ -81,8 +81,8 @@ I have already pointed the config row `DEFAULT` at the mock server. Nothing else
 
 1. Open the **HubKor customer order** form and note how many AMAZON orders exist now.
 2. Ask me to run the sync once through the API. I will check:
-   - 10 staged orders (webstore = AMAZON) with lines in the HubKor order form,
-   - 10 payments in the HubKor AR Payments form,
+   - 2 staged orders (webstore = AMAZON) with lines in the HubKor order form,
+   - 2 payments in the HubKor AR Payments form,
    - log rows in `ue_hk_amazon_integration_logs`.
 
 ## Part E. Build the form `ue_HK_AmazonIntegration`
@@ -117,11 +117,11 @@ Go slowly here. If a menu looks different on your SyteLine version, send a scree
 
 1. Open **Amazon Integration**. The log is empty or old.
 2. Click **Sync Now**. The status line says something like
-   *"Amazon sync finished: 10 orders staged, 0 skipped, 0 errors, 0 warnings; 10 payments recorded. Limit of 10 orders per run reached; click Sync Now again."*
+   *"Amazon sync finished: 2 orders staged, 0 skipped, 0 errors, 0 warnings; 2 payments recorded. Limit of 2 orders per run reached; click Sync Now again."*
    Show the **Orders** and **Payments** tabs.
 3. Open **Open Orders**. Show an Amazon order with its lines, amounts and payment fields.
 4. Open **Open Payments**. Show the payment, and its grid row: Source Order Id, Order Number, Amount, Fee, Net.
-5. Go back and click **Sync Now** again. It picks up the next 10 orders.
+5. Go back and click **Sync Now** again. It picks up the next 2 orders.
 6. To show that a repeated sync is logged again, I reset the sync date before the demo.
    The next click re-reads the first orders, logs them as *Skipped (already staged)*,
    and adds new log rows (the old rows are kept).

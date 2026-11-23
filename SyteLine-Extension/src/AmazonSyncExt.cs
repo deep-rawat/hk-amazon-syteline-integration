@@ -31,13 +31,13 @@ namespace HubKor.AmazonSync
         private const int CoNumLength = 10;
 
         // Orders fetched per Sync Now click; the next click continues where this one stopped. 0 = no limit.
-        private const int MaxOrdersPerRun = 10;
+        private const int MaxOrdersPerRun = 2;
 
         // Values HubKor's own staged Amazon test orders use; the customer record has none of these.
         private const string WebStore = "AMAZON";
         private const string TakenBy = "AZ";
-        private const string DefaultShipCode = "FXG";
-        private const string DefaultShipDescription = "FedEx Ground";
+        private const string DefaultShipCode = "AMZ";
+        private const string DefaultShipDescription = "Amazon";
         private const string DefaultEndUserType = "56TG";   // must exist in End User Types; RETDSL does not
         private const string DefaultBankCode = "BK1";
         private const string DefaultInvCategory = "DEFAULTCATEGORY";
@@ -405,7 +405,7 @@ namespace HubKor.AmazonSync
                 { "webstore", WebStore },
                 { "TakenBy", TakenBy },
                 { "Whse", cfg.Whse },
-                { "ShipCode", cfg.ShipCode ?? DefaultShipCode },
+                { "ShipCode", DefaultShipCode },
                 { "shipdescription", DefaultShipDescription },
                 { "EndUserType", DefaultEndUserType },
                 { "bank_code", cfg.BankCode ?? DefaultBankCode },

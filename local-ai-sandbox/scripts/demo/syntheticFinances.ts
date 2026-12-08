@@ -173,9 +173,18 @@ function sumBreakdowns(breakdowns: Breakdown[]): number {
 interface EligibleItem {
   orderItem: OrderRecord["orderItems"][number];
   principalCents: number;
+  /** Shipping the buyer paid on this line; Amazon passes it through to the seller. */
+  shippingCents: number;
+  /** Promotion discount on this line (zero or negative); Amazon takes it off the seller's proceeds. */
+  promotionCents: number;
   referralFeeCents: number;
   fbaFeeCents: number;
   netCents: number;
+}
+
+/** Sum of one breakdown type in an order line's proceeds, in cents. */
+function lineBreakdownCents(orderItem: OrderRecord["orderItems"][number], type: string): number {
+  return (orderItem.proceeds?.breakdowns ?? []).filter((b) => b.type === type).reduce((sum, b) => sum + parseCents(b.subtotal.amount), 0);
 }
 
 function computeEligibleItems(order: OrderRecord, catalogBySku: Map<string, (typeof DEMO_CATALOG)[number]>): EligibleItem[] {
@@ -191,9 +200,13 @@ function computeEligibleItems(order: OrderRecord, catalogBySku: Map<string, (typ
     const principalCents = unitPriceCents * quantityFulfilled;
     const referralFeeCents = Math.round(principalCents * catalogEntry.referralFeeRate);
     const fbaFeeCents = catalogEntry.fbaFulfillmentFeeCents * quantityFulfilled;
-    const netCents = principalCents - referralFeeCents - fbaFeeCents;
+    // Shipping and promotion follow the shipped share of the line (all of it unless partially shipped).
+    const shippedShare = orderItem.quantityOrdered > 0 ? quantityFulfilled / orderItem.quantityOrdered : 0;
+    const shippingCents = Math.round(lineBreakdownCents(orderItem, "SHIPPING") * shippedShare);
+    const promotionCents = Math.round(lineBreakdownCents(orderItem, "DISCOUNT") * shippedShare);
+    const netCents = principalCents + shippingCents + promotionCents - referralFeeCents - fbaFeeCents;
 
-    eligible.push({ orderItem, principalCents, referralFeeCents, fbaFeeCents, netCents });
+    eligible.push({ orderItem, principalCents, shippingCents, promotionCents, referralFeeCents, fbaFeeCents, netCents });
   }
   return eligible;
 }
@@ -216,6 +229,11 @@ function marketplaceDetails(): Transaction["marketplaceDetails"] {
   return { marketplaceId: US_MARKETPLACE_ID, marketplaceName: US_MARKETPLACE_NAME };
 }
 
+/** A breakdown line, or nothing when the amount is zero (keeps orders without shipping/promotion unchanged). */
+function optionalBreakdown(breakdownType: string, cents: number): Breakdown[] {
+  return cents === 0 ? [] : [{ breakdownType, breakdownAmount: money(cents) }];
+}
+
 /** Builds the Shipment transaction for one eligible order. Returns undefined if nothing shipped. */
 function buildShipmentTransaction(
   order: OrderRecord,
@@ -226,6 +244,8 @@ function buildShipmentTransaction(
   if (eligibleItems.length === 0) return undefined;
 
   const totalPrincipalCents = eligibleItems.reduce((sum, i) => sum + i.principalCents, 0);
+  const totalShippingCents = eligibleItems.reduce((sum, i) => sum + i.shippingCents, 0);
+  const totalPromotionCents = eligibleItems.reduce((sum, i) => sum + i.promotionCents, 0);
   const totalReferralCents = eligibleItems.reduce((sum, i) => sum + i.referralFeeCents, 0);
   const totalFbaCents = eligibleItems.reduce((sum, i) => sum + i.fbaFeeCents, 0);
   const totalNetCents = eligibleItems.reduce((sum, i) => sum + i.netCents, 0);
@@ -240,6 +260,8 @@ function buildShipmentTransaction(
     totalAmount: money(item.netCents),
     breakdowns: [
       { breakdownType: "Product Charges", breakdownAmount: money(item.principalCents) },
+      ...optionalBreakdown("Shipping", item.shippingCents),
+      ...optionalBreakdown("Promotion", item.promotionCents),
       { breakdownType: "Commission", breakdownAmount: money(-item.referralFeeCents) },
       { breakdownType: "FBAPerUnitFulfillmentFee", breakdownAmount: money(-item.fbaFeeCents) },
     ],
@@ -259,6 +281,8 @@ function buildShipmentTransaction(
     items,
     breakdowns: [
       { breakdownType: "Sales", breakdownAmount: money(totalPrincipalCents) },
+      ...optionalBreakdown("Shipping", totalShippingCents),
+      ...optionalBreakdown("Promotion", totalPromotionCents),
       { breakdownType: "Commission", breakdownAmount: money(-totalReferralCents) },
       { breakdownType: "FBAPerUnitFulfillmentFee", breakdownAmount: money(-totalFbaCents) },
     ],

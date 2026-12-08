@@ -407,7 +407,7 @@ namespace HubKor.AmazonSync
                 { "PaymentId", paymentId },
                 { "PaymentCustNum", cfg.CustNum },
                 { "PaymentCurrCode", Trunc(currency, 3) },
-                { "PaymentAmount", net.ToString(inv) },
+                { "PaymentAmount", gross.ToString(inv) },   // total (sale) amount; the grid shows the fee and net split
                 { "PaymentDate", posted.ToString(IdoDateFormat, inv) },
                 { "PaymentStatus", "Received" },
                 { "SLARPaymentCreated", "0" },
@@ -597,8 +597,14 @@ namespace HubKor.AmazonSync
             return released.Count == 0 ? null : new PaymentInfo { Total = total, Transactions = released };
         }
 
-        // Breakdown lines that are the sale itself (or its return); every other line is an Amazon fee or fee refund.
-        private static readonly string[] SaleBreakdownTypes = { "Sales", "Returns", "ProductCharges", "Principal" };
+        // Breakdown lines that are what the buyer paid for the order (items, shipping, less promotions) or its return;
+        // every other line is an Amazon fee or fee refund. With these, Amount matches the HubKor order total.
+        private static readonly string[] SaleBreakdownTypes =
+        {
+            "Sales", "Returns", "ProductCharges", "Principal",
+            "Shipping", "ShippingCharges", "ShippingCharge",
+            "Promotion", "Promotions", "PromotionDiscount",
+        };
 
         /// <summary>
         /// Splits a transaction using Amazon's own breakdown lines: Amount = the sale/return lines,

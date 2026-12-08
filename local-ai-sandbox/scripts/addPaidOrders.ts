@@ -68,10 +68,25 @@ function toPaidOrder(order: OrderRecord, index: number): OrderRecord {
   return order;
 }
 
+/** The 998- orders already in the sandbox (raw records from /data), oldest first; empty if there are none. */
+async function existingPaidOrders(): Promise<OrderRecord[]> {
+  const result = await request("GET", "/data");
+  if (result.status !== 200) return [];
+  const data = JSON.parse(result.text) as { orders?: Record<string, OrderRecord> };
+  return Object.values(data.orders ?? {})
+    .filter((o) => typeof o.orderId === "string" && o.orderId.startsWith(ID_PREFIX))
+    .sort((a, b) => a.createdTime.localeCompare(b.createdTime));
+}
+
 async function main(): Promise<void> {
   const now = new Date(Math.floor(Date.now() / 3600000) * 3600000);
-  // Generator places orders between anchor-93 and anchor-3 days; anchor 18 days ago => 3 to 13 weeks old.
-  const orders = generateFbaOrders({ seed: SEED, count: COUNT, anchor: hours(now, -18 * 24) }).map(toPaidOrder);
+  // Re-running keeps the orders that are already there (they may be staged in SyteLine already) and only
+  // regenerates their finance data. Otherwise generate them: the generator places orders between
+  // anchor-93 and anchor-3 days; anchor 18 days ago => 3 to 13 weeks old.
+  const existing = await existingPaidOrders();
+  const reuseOrders = existing.length === COUNT;
+  const orders = reuseOrders ? existing : generateFbaOrders({ seed: SEED, count: COUNT, anchor: hours(now, -18 * 24) }).map(toPaidOrder);
+  console.log(reuseOrders ? `Reusing the ${String(COUNT)} existing ${ID_PREFIX} orders; regenerating their finance data.` : `Generating ${String(COUNT)} new ${ID_PREFIX} orders.`);
 
   const generated = generateFinancialData(orders, { seed: SEED, anchor: now });
   const transactions = generated.transactions.filter((t) => t.transactionType !== "Reserve");
@@ -99,17 +114,23 @@ async function main(): Promise<void> {
   if (problems.length > 0) throw new Error(`Generated data does not reconcile: ${JSON.stringify(problems.slice(0, 3))}`);
 
   // Replace any earlier 998- batch (the manage endpoints reject an ID that already exists).
-  for (const o of orders) await request("DELETE", `/manage/orders/${o.orderId}`);
-  for (const t of transactions) await request("DELETE", `/manage/finances/transactions/${t.transactionId}`);
+  // Every possible transaction ID is cleared, not just the ones generated now, so a refund/adjustment
+  // that is no longer sampled does not linger.
+  if (!reuseOrders) for (const o of orders) await request("DELETE", `/manage/orders/${o.orderId}`);
+  for (const o of orders) {
+    for (const suffix of ["SHIP", "REFUND", "ADJ"]) await request("DELETE", `/manage/finances/transactions/TXN-${o.orderId}-${suffix}`);
+  }
   for (const g of groups) await request("DELETE", `/manage/finances/eventGroups/${g.FinancialEventGroupId}`);
 
-  let okOrders = 0;
+  let okOrders = reuseOrders ? orders.length : 0;
   let okTxns = 0;
   let okGroups = 0;
-  for (const o of orders) {
-    const r = await request("POST", "/manage/orders", o);
-    if (r.status === 201) okOrders++;
-    else console.error(`order ${o.orderId}: HTTP ${String(r.status)} ${r.text.slice(0, 300)}`);
+  if (!reuseOrders) {
+    for (const o of orders) {
+      const r = await request("POST", "/manage/orders", o);
+      if (r.status === 201) okOrders++;
+      else console.error(`order ${o.orderId}: HTTP ${String(r.status)} ${r.text.slice(0, 300)}`);
+    }
   }
   for (const t of transactions) {
     const r = await request("POST", "/manage/finances/transactions", t);

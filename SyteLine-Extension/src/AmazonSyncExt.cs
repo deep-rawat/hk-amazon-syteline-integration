@@ -330,8 +330,12 @@ namespace HubKor.AmazonSync
                 return;
 
             var net = Json.Dec(txn, "totalAmount.amount");
-            var fee = FeeShare(payment, txn);
-            var gross = net + fee;
+            decimal gross, fee;
+            if (!SplitFromBreakdowns(txn, net, out gross, out fee))
+            {
+                fee = FeeShare(payment, txn);   // no breakdown lines from Amazon: estimate from the order total
+                gross = net + fee;
+            }
             var currency = Json.Str(txn, "totalAmount.currencyCode") ?? cfg.CurrCode ?? "USD";
             var posted = ParseUtc(Json.Str(txn, "postedDate")) ?? DateTime.UtcNow;
             var inv = CultureInfo.InvariantCulture;
@@ -373,15 +377,18 @@ namespace HubKor.AmazonSync
 
             var tax = 0m;
             var freight = 0m;
+            var discount = 0m;   // Amazon promotions; sent as a negative amount, stored here as a positive one
             foreach (var breakdown in Json.Array(order, "proceeds.breakdowns"))
             {
                 var type = (Json.Str(breakdown, "type") ?? "").ToUpperInvariant();
                 if (type == "TAX") tax += Json.Dec(breakdown, "subtotal.amount");
                 else if (type == "SHIPPING") freight += Json.Dec(breakdown, "subtotal.amount");
+                else if (type == "DISCOUNT") discount -= Json.Dec(breakdown, "subtotal.amount");
             }
-            var grandTotal = Json.Dec(order, "proceeds.grandTotal.amount");
-            if (grandTotal == 0m)
-                grandTotal = subtotal + tax + freight;
+            // Tax is not staged (agreed with the SyteLine team): SyteLine works it out from the tax code when the
+            // order is posted, so the staged total is items + freight - discount, matching the posted customer order.
+            tax = 0m;
+            var grandTotal = subtotal + freight - discount;
             if (payment != null)
                 payment.OrderTotal = grandTotal;
 
@@ -412,7 +419,9 @@ namespace HubKor.AmazonSync
                 { "invcategory", DefaultInvCategory },
                 { "currency", currency },
                 { "ExchRate", "1" },
-                { "DiscountType", "P" },
+                // Amount discount (A) when Amazon applied a promotion, so SyteLine's total matches Amazon's grand total.
+                { "DiscountType", discount > 0m ? "A" : "P" },
+                { "DiscAmount", discount.ToString(CultureInfo.InvariantCulture) },
                 { "ShipEarly", "1" },
                 { "ShipPartial", "1" },
                 { "OrderDate", orderDate.ToString(IdoDateFormat, CultureInfo.InvariantCulture) },
@@ -526,8 +535,33 @@ namespace HubKor.AmazonSync
             return released.Count == 0 ? null : new PaymentInfo { Total = total, Transactions = released };
         }
 
+        // Breakdown lines that are the sale itself (or its return); every other line is an Amazon fee or fee refund.
+        private static readonly string[] SaleBreakdownTypes = { "Sales", "Returns", "ProductCharges", "Principal" };
+
         /// <summary>
-        /// This transaction's part of the Amazon fee. The order's total fee is order total minus everything Amazon
+        /// Splits a transaction using Amazon's own breakdown lines: Amount = the sale/return lines,
+        /// Net = what Amazon paid, Fee = Amount - Net (commission, FBA fees; negative when Amazon refunds a fee).
+        /// Returns false if the transaction has no breakdown lines.
+        /// </summary>
+        private static bool SplitFromBreakdowns(Dictionary<string, object> txn, decimal net, out decimal gross, out decimal fee)
+        {
+            gross = 0m;
+            fee = 0m;
+            var lines = Json.Array(txn, "breakdowns");
+            if (lines.Count == 0)
+                return false;
+            foreach (var line in lines)
+            {
+                var type = Json.Str(line, "breakdownType") ?? "";
+                if (Array.IndexOf(SaleBreakdownTypes, type) >= 0)
+                    gross += Json.Dec(line, "breakdownAmount.amount");
+            }
+            fee = gross - net;
+            return true;
+        }
+
+        /// <summary>
+        /// Fallback when Amazon sends no breakdown lines: this transaction's part of the Amazon fee. The order's total fee is order total minus everything Amazon
         /// paid; it is split over the positive transactions in proportion to their amounts, and the last one
         /// takes the rounding difference, so the fees on all rows add up exactly.
         /// </summary>

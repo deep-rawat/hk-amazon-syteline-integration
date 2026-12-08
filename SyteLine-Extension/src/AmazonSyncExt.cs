@@ -175,11 +175,12 @@ namespace HubKor.AmazonSync
             orders.Sort((a, b) => UpdatedUtc(a).CompareTo(UpdatedUtc(b)));
 
             // One lookup for every Amazon order already staged, instead of one per order.
-            var staged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // (Dictionary, not HashSet: HashSet is in System.Core.dll, which the SyteLine build does not reference.)
+            var staged = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             var stagedRows = Load(StageHeaderIdo, "CustPo", "webstore = " + Q(WebStore), 0);
             for (var i = 0; i < stagedRows.Items.Count; i++)
                 if (!stagedRows[i, "CustPo"].IsNull)
-                    staged.Add(stagedRows[i, "CustPo"].Value.Trim());
+                    staged[stagedRows[i, "CustPo"].Value.Trim()] = true;
             Trace("05 orders fetched", orders.Count + " order(s) in the window; " + staged.Count + " Amazon order(s) already staged.");
 
             var checkedCount = 0;
@@ -189,7 +190,7 @@ namespace HubKor.AmazonSync
                     break;
                 var orderId = Json.Str(order, "orderId");
                 var status = (Json.Str(order, "fulfillment.fulfillmentStatus") ?? "").ToUpperInvariant();
-                if (string.IsNullOrEmpty(orderId) || staged.Contains(Trunc(orderId, 25))
+                if (string.IsNullOrEmpty(orderId) || staged.ContainsKey(Trunc(orderId, 25))
                     || status.StartsWith("CANCEL") || status.Contains("PENDING") || status == "UNFULFILLABLE")
                     continue;
 

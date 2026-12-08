@@ -30,8 +30,13 @@ namespace HubKor.AmazonSync
         private const string IdoDateFormat = "yyyyMMdd HH:mm:ss.fff";
         private const int CoNumLength = 10;
 
-        // Orders fetched per Sync Now click; the next click continues where this one stopped. 0 = no limit.
-        private const int MaxOrdersPerRun = 2;
+        // Orders staged per Sync Now click; the next click continues where this one stopped. 0 = no limit.
+        private const int MaxOrdersPerRun = 4;
+
+        // POC demo: only stage orders Amazon has already paid (a RELEASED transaction), so every staged
+        // order also gets its HubKor AR Payments record. Orders not paid yet are left alone and picked
+        // up on a later click once they are paid, so in this mode the watermark is not used or moved.
+        private const bool PaidOrdersOnly = true;
 
         // Values HubKor's own staged Amazon test orders use; the customer record has none of these.
         private const string WebStore = "AMAZON";
@@ -105,11 +110,13 @@ namespace HubKor.AmazonSync
 
                 var runId = _traceRunId;
                 var runStartUtc = DateTime.UtcNow;
-                var since = cfg.LastSyncUtc == DateTime.MinValue
+                var since = cfg.LastSyncUtc == DateTime.MinValue || PaidOrdersOnly
                     ? runStartUtc.AddDays(-Math.Max(1, cfg.LookbackDays))
                     : cfg.LastSyncUtc;
 
                 var run = new RunState { RunId = runId, Client = new AmazonSpApiClient(cfg) };
+                if (PaidOrdersOnly)
+                    return SyncPaidOrders(cfg, run, since, ref Infobar);
                 // Amazon does not guarantee any order, so fetch the whole window and sort it oldest-update first;
                 // that makes "continue after the last one handled" safe.
                 Trace("04 fetching orders", "GET " + cfg.BaseUrl + " orders updated after " + since.ToString("u", CultureInfo.InvariantCulture));
@@ -153,6 +160,60 @@ namespace HubKor.AmazonSync
                 Trace("99 FAILED", ex.ToString());
                 return 16;
             }
+        }
+
+        /// <summary>
+        /// PaidOrdersOnly mode: stages the oldest order(s) in the lookback window that are not staged yet and
+        /// that Amazon has already paid, up to MaxOrdersPerRun. Orders without a released payment are skipped
+        /// without a log row, so they are simply picked up on a later click once Amazon pays them.
+        /// </summary>
+        private int SyncPaidOrders(AmazonConfig cfg, RunState run, DateTime since, ref string Infobar)
+        {
+            Trace("04 fetching orders", "Paid-orders-only mode. GET " + cfg.BaseUrl + " orders updated after " + since.ToString("u", CultureInfo.InvariantCulture));
+            var orders = run.Client.SearchOrders(since);
+            orders.RemoveAll(o => UpdatedUtc(o) <= since);
+            orders.Sort((a, b) => UpdatedUtc(a).CompareTo(UpdatedUtc(b)));
+
+            // One lookup for every Amazon order already staged, instead of one per order.
+            var staged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var stagedRows = Load(StageHeaderIdo, "CustPo", "webstore = " + Q(WebStore), 0);
+            for (var i = 0; i < stagedRows.Items.Count; i++)
+                if (!stagedRows[i, "CustPo"].IsNull)
+                    staged.Add(stagedRows[i, "CustPo"].Value.Trim());
+            Trace("05 orders fetched", orders.Count + " order(s) in the window; " + staged.Count + " Amazon order(s) already staged.");
+
+            var checkedCount = 0;
+            foreach (var order in orders)
+            {
+                if (MaxOrdersPerRun > 0 && run.Staged + run.Errors >= MaxOrdersPerRun)   // Staged includes Warning orders
+                    break;
+                var orderId = Json.Str(order, "orderId");
+                var status = (Json.Str(order, "fulfillment.fulfillmentStatus") ?? "").ToUpperInvariant();
+                if (string.IsNullOrEmpty(orderId) || staged.Contains(Trunc(orderId, 25))
+                    || status.StartsWith("CANCEL") || status.Contains("PENDING") || status == "UNFULFILLABLE")
+                    continue;
+
+                checkedCount++;
+                PaymentInfo payment;
+                try { payment = GetPayment(run.Client, orderId); }
+                catch (Exception ex)
+                {
+                    Trace("payment lookup FAILED", orderId + ": " + ex.Message);
+                    continue;
+                }
+                if (payment == null)
+                    continue;   // not paid by Amazon yet
+
+                ProcessOrder(order, cfg, run);
+            }
+
+            SaveConfigProgress(cfg);
+            Infobar = run.Staged == 0 && run.Errors == 0
+                ? "Amazon sync finished: no new Amazon order with a released payment was found (" + checkedCount + " unpaid order(s) checked)."
+                : string.Format("Amazon sync finished: {0} order(s) staged, {1} errors, {2} warnings; {3} payments recorded.",
+                    run.Staged, run.Errors, run.Warnings, run.PaymentsRecorded);
+            Trace("09 finished", Infobar);
+            return run.Errors == 0 ? 0 : 16;
         }
 
         // ------------------------------------------------------------------ order processing

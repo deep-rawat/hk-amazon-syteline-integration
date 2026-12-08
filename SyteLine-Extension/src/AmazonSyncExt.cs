@@ -30,6 +30,11 @@ namespace HubKor.AmazonSync
         private const string IdoDateFormat = "yyyyMMdd HH:mm:ss.fff";
         private const int CoNumLength = 10;
 
+        // Which version of this code ran. It is written on every log row and in the Sync Now message, so a click
+        // handled by an app server that has not loaded the newest build yet shows up straight away.
+        // Change it on every code change before building (SyteLine's own revision number is only known after Check In).
+        private const string BuildLabel = "2026-12-08.3";
+
         // Orders staged per Sync Now click; the next click continues where this one stopped. 0 = no limit.
         private const int MaxOrdersPerRun = 4;
 
@@ -151,12 +156,13 @@ namespace HubKor.AmazonSync
                 Infobar = string.Format("Amazon sync finished: {0} orders staged, {1} skipped, {2} errors, {3} warnings; {4} payments recorded.",
                     run.Staged, run.Skipped, run.Errors, run.Warnings, run.PaymentsRecorded)
                     + (more ? " Limit of " + MaxOrdersPerRun + " orders per run reached; click Sync Now again for the next batch." : "");
+                Infobar += " (build " + BuildLabel + ")";
                 Trace("09 finished", Infobar);
                 return run.Errors == 0 ? 0 : 16;
             }
             catch (Exception ex)
             {
-                Infobar = "Amazon sync failed: " + ex.Message;
+                Infobar = "Amazon sync failed: " + ex.Message + " (build " + BuildLabel + ")";
                 Trace("99 FAILED", ex.ToString());
                 return 16;
             }
@@ -213,6 +219,7 @@ namespace HubKor.AmazonSync
                 ? "Amazon sync finished: no new Amazon order with a released payment was found (" + checkedCount + " unpaid order(s) checked)."
                 : string.Format("Amazon sync finished: {0} order(s) staged, {1} errors, {2} warnings; {3} payments recorded.",
                     run.Staged, run.Errors, run.Warnings, run.PaymentsRecorded);
+            Infobar += " (build " + BuildLabel + ")";
             Trace("09 finished", Infobar);
             return run.Errors == 0 ? 0 : 16;
         }
@@ -581,6 +588,10 @@ namespace HubKor.AmazonSync
 
         // ------------------------------------------------------------------ payments
 
+        // POC demo: refunds are left out for now, so they get no HubKor AR Payments record and do not
+        // reduce Pay Amt on the staged order. Set to false to bring them back.
+        private const bool IgnoreRefunds = true;
+
         /// <summary>Released Amazon transactions for the order, or null if there are none yet.</summary>
         private static PaymentInfo GetPayment(AmazonSpApiClient client, string orderId)
         {
@@ -590,6 +601,8 @@ namespace HubKor.AmazonSync
             {
                 var txnStatus = (Json.Str(txn, "transactionStatus") ?? "").ToUpperInvariant();
                 if (txnStatus != "RELEASED")
+                    continue;
+                if (IgnoreRefunds && (Json.Str(txn, "transactionType") ?? "").Equals("Refund", StringComparison.OrdinalIgnoreCase))
                     continue;
                 released.Add(txn);
                 total += Json.Dec(txn, "totalAmount.amount");
@@ -823,7 +836,7 @@ namespace HubKor.AmazonSync
                 { "RunId", run.RunId },
                 { "RecordType", recordType },
                 { "Status", status },
-                { "Message", Trunc(message ?? "", 1000) },
+                { "Message", Trunc("[build " + BuildLabel + "] " + (message ?? ""), 1000) },
                 { "CreatedAt", DateTime.UtcNow.ToString(IdoDateFormat, CultureInfo.InvariantCulture) },
             };
             AddIfSet(values, "ConfigId", cfg.ConfigId);
@@ -855,7 +868,7 @@ namespace HubKor.AmazonSync
                     { "RunId", _traceRunId ?? Guid.NewGuid().ToString() },
                     { "RecordType", TraceRecord },
                     { "Status", TraceStatus },
-                    { "Message", Trunc("[" + step + " +" + elapsed + "ms] " + (message ?? ""), 1000) },
+                    { "Message", Trunc("[build " + BuildLabel + "] [" + step + " +" + elapsed + "ms] " + (message ?? ""), 1000) },
                     { "CreatedAt", DateTime.UtcNow.ToString(IdoDateFormat, CultureInfo.InvariantCulture) },
                 };
                 AddIfSet(values, "ConfigId", _traceConfigId);

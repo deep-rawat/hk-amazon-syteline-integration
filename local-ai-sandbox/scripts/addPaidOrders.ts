@@ -68,14 +68,18 @@ function toPaidOrder(order: OrderRecord, index: number): OrderRecord {
   return order;
 }
 
-/** The 998- orders already in the sandbox (raw records from /data), oldest first; empty if there are none. */
+/**
+ * The 998- orders already in the sandbox (raw records from /data), in generation order; empty if there are none.
+ * Sorted by order ID, not date: the ID follows the generator's index, and the finance generator samples
+ * refunds/adjustments by position, so the same order must come back to keep them on the same orders.
+ */
 async function existingPaidOrders(): Promise<OrderRecord[]> {
   const result = await request("GET", "/data");
   if (result.status !== 200) return [];
   const data = JSON.parse(result.text) as { orders?: Record<string, OrderRecord> };
   return Object.values(data.orders ?? {})
     .filter((o) => typeof o.orderId === "string" && o.orderId.startsWith(ID_PREFIX))
-    .sort((a, b) => a.createdTime.localeCompare(b.createdTime));
+    .sort((a, b) => a.orderId.localeCompare(b.orderId));
 }
 
 async function main(): Promise<void> {
